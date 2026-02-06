@@ -1,762 +1,244 @@
 """
-Purchasing-related database methods.
+Purchasing-related database methods (Polars).
 """
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date
+import polars as pl
 
 from app.db.db_sales import DBSales
-from app.processors.client_processor_registry import processor_registry
-import pandas as pd
-import numpy as np
+from app.processor.client_processor_registry import processor_registry
+
 
 @dataclass
 class DBPurchasing(DBSales):
-    """Class for purchasing-related database methods."""
+    """Class for purchasing-related database methods (Polars)."""
 
+    # ======================================================
+    # Purchase Order – Detailed
+    # ======================================================
     def get_detailed_purchase_order_master(
         self,
         start_date: date,
         end_date: date
-    ):
-        """
-        Get detailed purchase order master data.
+    ) -> pl.DataFrame:
 
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-
-        Returns:
-            DataFrame with detailed purchase order data
-        """
         purchasing_purchaseorderdetail = self.get_table(
             "purchasing_purchaseorderdetail"
         )
+
         task_df = self.get_task_df_by_posting_date(
             "Purchase Order", start_date, end_date
         )
-        core_taskrequirement = self.get_table("core_taskrequirement")
-        get_latest_task_status_df = self.get_latest_task_status_df(start_date, end_date)
-        purchasing_purchaseorderrequirement = self.get_table("purchasing_purchaseorderrequirement")
-        # purchasing_purchaseorderreceivingtasklink = self.get_table("purchasing_purchaseorderreceivingtasklink")[["purchase_order_task_id", "receiving_task_id"]]
 
-        purchase_order_task_df = (
-            task_df.loc[lambda x: x["task_type"] == "Purchase Order"]
-            .loc[lambda x: x["Site"] == self.site_name_str]
-            .merge(
+        core_taskrequirement = self.get_table("core_taskrequirement")
+        latest_task_status_df = self.get_latest_task_status_df(start_date, end_date)
+        purchasing_purchaseorderrequirement = self.get_table(
+            "purchasing_purchaseorderrequirement"
+        )
+
+        df = (
+            task_df
+            .filter(
+                (pl.col("task_type") == "Purchase Order") &
+                (pl.col("Site") == self.site_name_str)
+            )
+            .join(
                 purchasing_purchaseorderdetail,
-                left_on="task_id",
-                right_on="task_id",
+                on="task_id",
+                how="inner"
             )
-            .drop(
-                columns=[
-                    "id",
-                    "task_type",
-                    "task_category",
-                ]
-            )
-            .rename(
-                columns={
-                    # "status": "Task Status",
-                    "task_timestamp": "Datetime",
-                    "task_ref": "Reference",
-                    "task_remark": "Remark",
-                    "task_description": "Description",
-                    "task_type": "Description",
-                    "posting_date": "Posting Date",
-                    "address_city": "City",
-                    "address_country": "Country",
-                    "address_line0": "Address Line 1",
-                    "address_line1": "Address Line 2",
-                    "address_line2": "Address Line 3",
-                    "address_postal_code": "Post Code",
-                    "address_state": "State",
-                    "contact_person": "Contact Person",
-                }
-            )
-            .merge(
+            .drop(["id", "task_type", "task_category"])
+            .rename({
+                "task_timestamp": "Datetime",
+                "task_ref": "Reference",
+                "task_remark": "Remark",
+                "task_description": "Description",
+                "posting_date": "Posting Date",
+                "address_city": "City",
+                "address_country": "Country",
+                "address_line0": "Address Line 1",
+                "address_line1": "Address Line 2",
+                "address_line2": "Address Line 3",
+                "address_postal_code": "Post Code",
+                "address_state": "State",
+                "contact_person": "Contact Person",
+            })
+            .join(
                 self.simplified_purchasing_supplier,
-                how="left",
                 left_on="supplier_id",
                 right_on="id",
+                how="left"
             )
-            .drop(columns=["supplier_id", "id"])
-            # Purchase Order specific columns
-            .drop(
-                columns=[
-                    "quotation_task_id",
-                ]
-            )
-            .rename(
-                columns={
-                    "purchase_order_ref": "PO Ref",
-                }
-            )
-            .merge(
+            .drop(["supplier_id", "id", "quotation_task_id"])
+            .rename({"purchase_order_ref": "PO Ref"})
+            .join(
                 core_taskrequirement,
-                how="left",
-                left_on="task_id",
-                right_on="task_id",
+                on="task_id",
+                how="left"
             )
-        )
-        # Clean column names and drop duplicates to prevent dtype errors
-        purchase_order_task_df.columns = [col.strip() for col in purchase_order_task_df.columns]
-        purchase_order_task_df = purchase_order_task_df.loc[:, ~purchase_order_task_df.columns.duplicated()]
-
-        # Replace .query() with .loc[] for safety
-        purchase_order_task_df = purchase_order_task_df.loc[purchase_order_task_df["status"] != "CNC"]
-
-        purchase_order_task_df = (
-            purchase_order_task_df
-            # .query('status != "CNC"')  # filter out CNC rows
-            .drop(columns=["location_id"])
-            .rename(
-                columns={
-                    "id": "requirement_id",
-                    "status": "Requirement Status",
-                    "quantity": "Quantity Ordered",
-                }
-            )
-            .merge(
+            .filter(pl.col("status") != "CNC")
+            .drop("location_id")
+            .rename({
+                "id": "requirement_id",
+                "status": "Requirement Status",
+                "quantity": "Quantity Ordered",
+            })
+            .join(
                 self.simplified_core_item,
-                how="left",
                 left_on="item_id",
                 right_on="id",
+                how="left"
             )
-            .drop(columns=["item_id", "id", "Company"])
-            .merge(
+            .drop(["item_id", "id", "Company"])
+            .join(
                 purchasing_purchaseorderrequirement,
-                how="left",
-                left_on="requirement_id",
-                right_on="requirement_id",
+                on="requirement_id",
+                how="left"
             )
-            .drop(
-                columns=[
-                    "id",
-                    # "requirement_id",
-                ]
-            )
-            .merge(
+            .drop("id")
+            .join(
                 self.simplified_core_salesservicetax,
-                how="left",
                 left_on="sst_id",
                 right_on="id",
+                how="left"
             )
-            .drop(columns=["sst_id", "id"])
-            .assign(
-                net_unit_price=lambda line: round(
-                    line["unit_price"] * (1 + line["Tax Rate"] / 100), 2
-                )
+            .drop(["sst_id", "id"])
+            .with_columns([
+                (
+                    pl.col("unit_price") *
+                    (1 + pl.col("Tax Rate") / 100)
+                ).round(2).alias("Net Price (Unit)"),
+
+                (pl.col("Quantity Ordered") * pl.col("unit_price"))
+                .alias("Subtotal"),
+
+                (
+                    pl.col("Quantity Ordered") *
+                    (
+                        pl.col("unit_price") *
+                        (1 + pl.col("Tax Rate") / 100)
+                    )
+                ).alias("Net Total"),
+            ])
+            .rename({
+                "unit_price": "Gross Price (Unit)",
+                "remark": "Requirement Description",
+            })
+            .join(
+                latest_task_status_df.select(["status", "task_id"]),
+                on="task_id",
+                how="left"
             )
-            .assign(
-                subtotal=lambda line: line["Quantity Ordered"] * line["unit_price"]
-            )
-            .assign(
-                net_total=lambda line: (
-                    line["Quantity Ordered"] * line["net_unit_price"]
-                )
-            )
-            .rename(
-                columns={
-                    "unit_price": "Gross Price (Unit)",
-                    "net_unit_price": "Net Price (Unit)",
-                    "remark": "Requirement Description",
-                    "subtotal": "Subtotal",
-                    "net_total": "Net Total",
-                }
-            )
-            .merge(
-                get_latest_task_status_df[["status","task_id"]],
-                how="left",
-                left_on="task_id",
-                right_on="task_id",
-            )
-            .rename(columns={"status":"Status"})
-            .fillna("")
+            .rename({"status": "Status"})
+            .fill_null("")
         )
 
-        return purchase_order_task_df
+        return df
 
+    # ======================================================
+    # Purchase Order – Condensed
+    # ======================================================
     def get_condensed_purchase_order_master(
-        self, 
-        start_date: date, 
+        self,
+        start_date: date,
         end_date: date
-    ):
-        """
-        Get condensed purchase order master data.
+    ) -> pl.DataFrame:
 
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-
-        Returns:
-            DataFrame with condensed purchase order data
-        """
-        detailed_purchase_order_master = (
-            self.get_detailed_purchase_order_master(
-                start_date,
-                end_date,
-            )
+        detailed_df = self.get_detailed_purchase_order_master(
+            start_date, end_date
         )
 
-        sum_df = detailed_purchase_order_master.groupby(
-            "Reference",
-            as_index=False,
-        ).agg(
-            {
-                "Subtotal": "sum",
-                "Net Total": "sum",
-            }
+        sum_df = (
+            detailed_df
+            .group_by("Reference")
+            .agg([
+                pl.col("Subtotal").sum(),
+                pl.col("Net Total").sum(),
+            ])
         )
 
-        condensed_purchase_order_master = (
-            detailed_purchase_order_master.drop(
-                columns=["Subtotal", "Net Total"]
-            )
-            .drop_duplicates(subset=["Reference"])
-            .merge(sum_df, on="Reference")
-            .rename(
-                columns={
-                    "expected_date": "Expected Date",
-                    "discount": "Discount",
-                    "litre_multiplier": "Litre Multiplier",
-                }
-            )
-            .loc[
-                :,
-                [
-                    "Reference",
-                    "Remark",
-                    "Description",
-                    "Posting Date",
-                    "Site",
-                    "City",
-                    "Country",
-                    "Address Line 1",
-                    "Address Line 2",
-                    "Address Line 3",
-                    "Post Code",
-                    "State",
-                    "Contact Person",
-                    "Supplier",
-                    "Quantity Ordered",
-                    "UOM",
-                    "Litre Multiplier",
-                    "Expected Date",
-                    "Discount",
-                    "Subtotal",
-                    "Net Total",
-                ],
-            ]
+        condensed_df = (
+            detailed_df
+            .drop(["Subtotal", "Net Total"])
+            .unique(subset=["Reference"])
+            .join(sum_df, on="Reference", how="left")
+            .rename({
+                "expected_date": "Expected Date",
+                "discount": "Discount",
+                "litre_multiplier": "Litre Multiplier",
+            })
+            .select([
+                "Reference",
+                "Remark",
+                "Description",
+                "Posting Date",
+                "Site",
+                "City",
+                "Country",
+                "Address Line 1",
+                "Address Line 2",
+                "Address Line 3",
+                "Post Code",
+                "State",
+                "Contact Person",
+                "Supplier",
+                "Quantity Ordered",
+                "UOM",
+                "Litre Multiplier",
+                "Expected Date",
+                "Discount",
+                "Subtotal",
+                "Net Total",
+            ])
         )
 
-        return condensed_purchase_order_master
+        return condensed_df
 
-    def get_detailed_purchase_invoice_master(
+    # ======================================================
+    # Purchasing by SKU
+    # ======================================================
+    def get_purchasing_by_sku(self, start_date: date, end_date: date) -> pl.DataFrame:
+        df = self.get_detailed_purchase_invoice_master(start_date, end_date)
+
+        return (
+            df
+            .group_by(["SKU", "Name"])
+            .agg([
+                pl.col("Quantity").sum(),
+                pl.col("Net Total").sum(),
+            ])
+        )
+
+    # ======================================================
+    # Purchasing by Supplier
+    # ======================================================
+    def get_purchasing_by_supplier(
         self, start_date: date, end_date: date
-        ):
-        """
-        Get detailed Purchase invoice master data.
-        
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-            
-        Returns:
-            DataFrame with detailed Purchase invoice data
-        """
+    ) -> pl.DataFrame:
 
-        core_taskrequirementlink = self.get_table(
-            "core_taskrequirementlink"
-        )
-        get_latest_task_status_df = self.get_latest_task_status_df(start_date, end_date)
-        purchasing_invoicedetail = self.get_table("purchasing_invoicedetail")
-        task_df = self.get_task_df_by_posting_date(
-            "Purchase Invoice", start_date, end_date
-        )
-        core_taskstatus = self.get_table("core_taskstatus")
-        core_taskrequirement = self.get_table("core_taskrequirement")
-        purchasing_invoicerequirement = self.get_table("purchasing_invoicerequirement")
+        df = self.get_detailed_purchase_invoice_master(start_date, end_date)
 
-        purchase_invoice_task_df = (
-            task_df.loc[lambda x: x["task_category"] == "PUR"]
-            .loc[lambda x: x["task_type"] == "Invoice"]
-            .loc[lambda x: x["Site"] == self.site_name_str]
-            .merge(
-                core_taskrequirement,
-                how="left",
-                left_on="task_id",
-                right_on="task_id",
-            )
-            .query('status != "CNC"')  # filter out CNC rows
-            .drop(
-                columns=[
-                    "quantity",
-                    "location_id",
-                    "status",
-                    "item_id"
-                ]
-            )
-            .rename(
-                columns={
-                    "id": "invoice_requirement_id",
-                }
-            )
-            .merge(
-                core_taskrequirementlink,
-                how="left",
-                left_on="invoice_requirement_id",
-                right_on="child_requirement_id",
-            )
-            .drop(
-                columns=["id"]
-            )
-            .rename(
-                columns={
-                    "child_requirement_id": "invoice_requirement_id",
-                    "parent_requirement_id": "grn_requirement_id",
-                }
-            )
-            .merge(
-                core_taskrequirementlink,
-                how="left",
-                left_on="grn_requirement_id",
-                right_on="child_requirement_id",
-            )
-            .drop(
-                columns=[
-                    "id",
-                    "grn_requirement_id",
-                    "invoice_requirement_id",
-                    "child_requirement_id"
-                    ]
-            )
-            .rename(
-                columns={
-                    "parent_requirement_id": "po_requirement_id",
-                }
-            )
-            .merge(
-                core_taskrequirement,
-                how="left",
-                left_on="po_requirement_id",
-                right_on="id",
-            )
-            .drop(
-                columns=[
-                    "id",
-                    "quantity",
-                    "location_id",
-                    "status",
-                    "item_id",
-                    "task_type",
-                    "task_category",
-                    "po_requirement_id"
-                ]
-            )
-            .rename(
-                columns={
-                    "task_id_x": "task_id",
-                    "task_id_y": "purchase_order_task_id",
-                }
-            )
-            .drop_duplicates(subset=["task_id"])
-            .merge(
-                self.simplified_po_task_df,
-                how="left",
-                left_on="purchase_order_task_id",
-                right_on="task_id",
-            )
-            .drop(
-                columns=[
-                    "purchase_order_task_id",
-                    "task_id_y",
-                ]
-            )
-            .rename(
-                columns={
-                    "task_id_x": "task_id",
-                    "task_ref_x": "Reference",
-                    "task_ref_y": "PO Reference",
-                }
-            )
-            .merge(
-                purchasing_invoicedetail,
-                how="left",
-                left_on="task_id",
-                right_on="task_id",
-            )
-            .drop(
-                columns=[
-                    "id",
-                    "lhdn_submission_id",
-                    "lhdn_document_uuid",
-                    "lhdn_document_long_id",
-                    "jomeinvoice_uuid",
-                    "jomeinvoice_failure_reason",
-                    "jomeinvoice_rejected_reason",
-                    "jomeinvoice_status",
-                ]
-            )
-            .assign(due_date=lambda x: x["due_date"].fillna(x["posting_date"]))
-            .rename(
-                columns={
-                    "task_remark": "Remark",
-                    "task_description": "Description",
-                    "posting_date": "Posting Date",
-                    "address_city": "City",
-                    "address_country": "Country",
-                    "address_line0": "Address Line 1",
-                    "address_line1": "Address Line 2",
-                    "address_line2": "Address Line 3",
-                    "address_postal_code": "Postal Code",
-                    "address_state": "State",
-                    "contact_person": "Contact Person",
-                    "due_date": "Due Date",
-                    "payment_term": "Payment Term Days",
-                }
-            )
-            .merge(
-                self.get_table("core_task"),
-                how="left",
-                left_on="purchase_order_task_id",
-                right_on="id",
-            )
-            .drop(
-                columns=[
-                    "purchase_order_task_id",
-                    "id",
-                    "type_id",
-                    "site_id",
-                    "remark",
-                    "description",
-                    "created_date",
-                ]
-            )
-            .rename(
-                columns={
-                    "ref": "PO Task Ref",
-                }
-            )
-            .merge(
-                core_taskrequirement,
-                how="left",
-                left_on="task_id",
-                right_on="task_id",
-            )
-            .drop(columns=["location_id"])
-            .rename(
-                columns={
-                    "id": "requirement_id",
-                    "status": "Requirement Status",
-                    "quantity": "Quantity",
-                }
-            )
-            .merge(
-                self.simplified_core_item,
-                how="left",
-                left_on="item_id",
-                right_on="id"
-            )
-            .drop(columns=["item_id", "id", "Company"])
-            .merge(
-                purchasing_invoicerequirement,
-                how="left",
-                left_on="requirement_id",
-                right_on="requirement_id",
-            )
-            .drop(
-                columns=[
-                    "id",
-                ]
-            )
-            .rename(
-                columns={
-                    "unit_price": "Gross Price (Unit)",
-                    "remark": "Requirement Description",
-                }
-            )
-            .assign(
-                subtotal=lambda line: (
-                    line["Quantity"] * line["Gross Price (Unit)"]
-                )
-            )
-            .rename(columns={"subtotal": "Subtotal"})
-            .merge(
-                self.simplified_core_salesservicetax,
-                how="left",
-                left_on="sst_id",
-                right_on="id",
-            )
-            .drop(columns=["sst_id", "id"])
-            .assign(
-                unit_tax=lambda line: line["Gross Price (Unit)"]
-                * line["Tax Rate"]
-                / 100,
-                total_tax=lambda line: line["unit_tax"] * line["Quantity"],
-            )
-            .rename(
-                columns={
-                    "unit_tax": "Tax (Unit)",
-                    "total_tax": "Tax (Total)",
-                }
-            )
-            .assign(
-                net_unit_price=lambda line: round(
-                    line["Gross Price (Unit)"]
-                    + line["Tax (Unit)"],
-                    2,
-                )
-            )
-            .rename(
-                columns={
-                    "net_unit_price": "Net Price (Unit)",
-                }
-            )
-            .assign(
-                net_total=lambda line: (
-                    line["Quantity"] * line["Net Price (Unit)"]
-                )
-            )
-            .rename(
-                columns={
-                    "net_total": "Net Total",
-                    "task_id": "Task ID",
-                }
-            )
-            .assign(
-                exemption_certificate_id=lambda line: pd.to_numeric(
-                    line["exemption_certificate_id"], errors="coerce"
-                )
-            )
-            .merge(
-                self.simplified_core_exemptioncertificate,
-                how="left",
-                left_on="exemption_certificate_id",
-                right_on="id",
-            )
-            .drop(columns=["exemption_certificate_id", "id"])
-            .drop(columns=["requirement_id"])
-            .merge(
-                get_latest_task_status_df[["status","task_id"]],
-                how="left",
-                left_on="Task ID",
-                right_on="task_id",
-            )
-            .rename(columns={"status":"Status"})
-            .fillna("")
+        return (
+            df
+            .group_by(["Supplier", "Contact Person"])
+            .agg([
+                pl.col("Quantity").sum(),
+                pl.col("Net Total").sum(),
+            ])
         )
-        
-        return purchase_invoice_task_df
 
-    def get_condensed_purchase_invoice_master(
+    # ======================================================
+    # Purchasing by Region
+    # ======================================================
+    def get_purchasing_by_region(
         self, start_date: date, end_date: date
-        ):
-        """
-            Get condensed purchase invoice master data.
-            
-            Args:
-                start_date: Start date for filtering
-                end_date: End date for filtering
-                
-            Returns:
-                DataFrame with condensed purchase invoice data
-        """
-        detailed_purchase_invoice_master = (self.get_detailed_purchase_invoice_master(
-            start_date,
-            end_date,
-        )
-        [[# temporary cause no data
-                "Task ID","Reference","Remark",
-                "Description","Posting Date","Site",
-                "PO Reference","Supplier","City",
-                "Country","Address Line 1","Address Line 2",
-                "Address Line 3","Postal Code","State","Contact Person",
-                "payment_terms","Posting Date","Due Date",
-                "e_invoice_type","is_consolidated","is_self_billed",
-                "lhdn_verify_url","time_validated","validated",
-                "PO Task Ref","Quantity","Requirement Status",
-                "Name","SKU","Type","UOM",
-                "litre_multiplier","Gross Price (Unit)",
-                "Requirement Description","discount",
-                "Subtotal","Tax Code","Tax Rate",
-                "Tax (Unit)","Tax (Total)",
-                "Net Price (Unit)","Net Total",
-            ]]
-        )
+    ) -> pl.DataFrame:
 
-        # sum_df = (detailed_purchase_invoice_master.groupby(
-        #     "Reference",
-        #     as_index=False,
-        # ).agg({
-        #         "Subtotal": "sum",
-        #         "Tax (Total)": "sum",
-        #         "Net Total": "sum",
-        #     })
-        # )
-
-        # aggregated_purchase_invoice_payments = (
-        #     self.get_table("purchasing_invoicepayment")
-        #     .groupby(["task_id"])
-        #     .agg(
-        #         {
-        #             "amount": "sum",
-        #             "datetime": "last",
-        #         }
-        #     )
-        #     .reset_index()
-        #     .rename(
-        #         columns={
-        #             "task_id": "invoice_task_id",
-        #             "amount": "Total Paid",
-        #             "date": "Latest Payment Date",
-        #         }
-        #     )
-        # )
-
-        # condensed_purchase_invoice_master = (
-        #         detailed_purchase_invoice_master.drop(
-        #             columns=[
-        #                 "Subtotal",
-        #                 "Tax (Total)",
-        #                 # "Net CN (Total)",
-        #                 # "Net DN (Total)",
-        #                 "Net Total",
-        #             ]
-        #         )
-        #         .drop_duplicates(subset=["Reference"])
-        #         .merge(sum_df, on="Reference")
-        #         .drop(
-        #             columns=[
-        #                 "Quantity",
-        #                 "Requirement Status",
-        #                 "Name",
-        #                 "SKU",
-        #                 "Type",
-        #                 "Gross Price (Unit)",
-        #                 "Requirement Description",
-        #                 "Tax Code",
-        #                 "Tax Rate",
-        #                 "Net Price (Unit)",
-        #                 "Exemption Certificate",
-        #             ]
-        #         )
-        #         .merge(
-        #             aggregated_purchase_invoice_payments,
-        #             how="left",
-        #             left_on="task_id",
-        #             right_on="invoice_task_id",
-        #         )
-        #         .drop(
-        #             columns=[
-        #                 "invoice_task_id",
-        #             ]
-        #         )
-        #         .fillna(
-        #             {
-        #                 "Total Paid": 0,
-        #                 "Latest Payment Date": "",
-        #             }
-        #         )
-        #         .assign(
-        #             Outstanding=lambda x: (
-        #                 pd.to_numeric(x["Net Total"], errors="coerce") - 
-        #                 pd.to_numeric(x["Total Paid"], errors="coerce")
-        #             )
-        #         )
-        #         .assign(
-        #             days_since_due=lambda x: (
-        #                 datetime.today().date() - x["Due Date"]
-        #             ).apply(lambda x: x.days)
-        #         )
-        #         .assign(
-        #             days_overdue=lambda x: x["days_since_due"].where(
-        #                 (x["days_since_due"] > 0) & (x["Outstanding"] > 0), 0
-        #             )
-        #         )
-        #         .assign(
-        #             overdue_category=lambda x: x["days_overdue"].apply(
-        #                 self._get_overdue_category_from_days_overdue
-        #             )
-        #         )
-        #         .drop(columns=["days_since_due"])
-        #         .rename(
-        #             columns={
-        #                 "days_overdue": "Days Overdue",
-        #                 "overdue_category": "Overdue Category",
-        #             }
-        #         )
-        #     )
-
-        #still no data for purchasing
-        return detailed_purchase_invoice_master
-    
-
-    def get_purchasing_by_sku(self, start_date: date, end_date: date):
-        """
-        Get purchasing data grouped by SKU.
-
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-
-        Returns:
-            DataFrame with sales data grouped by SKU
-        """
-        detailed_purchase_invoice_master = self.get_detailed_purchase_invoice_master(
-            start_date,
-            end_date,
-        )
-
-        purchasing_by_sku = (
-            detailed_purchase_invoice_master.groupby(["SKU", "Name"])
-            .agg({"Quantity": "sum", "Net Total": "sum"})
-            .reset_index()
-        )
-            
-        return purchasing_by_sku
-    
-    def get_purchasing_by_supplier(self, start_date: date, end_date: date):
-        """
-        Get purchasing data grouped by Supplier.
-
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-
-        Returns:
-            DataFrame with sales data grouped by Supplier
-        """
-        detailed_purchase_invoice_master = self.get_detailed_purchase_invoice_master(
-            start_date,
-            end_date,
-        )
-
-        purchasing_by_supplier = (
-            detailed_purchase_invoice_master.groupby(["Supplier", "Contact Person"])
-            .agg({"Quantity": "sum", "Net Total": "sum"})
-            .reset_index()
-        )
-            
-        return purchasing_by_supplier
-    
-    def get_purchasing_by_region(self, start_date: date, end_date: date):
-        """
-        Get sales data grouped by SKU.
-
-        Args:
-            start_date: Start date for filtering
-            end_date: End date for filtering
-
-        Returns:
-            DataFrame with sales data grouped by SKU
-        """
-        detailed_purchasing_invoice_master = self.get_detailed_purchase_invoice_master(
-            start_date,
-            end_date,
-        )
-
-        detailed_purchasing_invoice_master["Net Total"] = pd.to_numeric(
-        detailed_purchasing_invoice_master["Net Total"], errors="coerce"
+        df = (
+            self.get_detailed_purchase_invoice_master(start_date, end_date)
+            .with_columns(
+                pl.col("Net Total").cast(pl.Float64, strict=False)
+            )
         )
 
         state_mapping = {
@@ -776,253 +258,27 @@ class DBPurchasing(DBSales):
             "14": "Wilayah Persekutuan Kuala Lumpur",
             "15": "Wilayah Persekutuan Labuan",
             "16": "Wilayah Persekutuan Putrajaya",
-            "17": "Others"
+            "17": "Others",
         }
 
-        # Apply mapping
-        detailed_purchasing_invoice_master["State"] = detailed_purchasing_invoice_master["State"].map(state_mapping)
-
         sales_by_region = (
-            detailed_purchasing_invoice_master.groupby(["State"])
-            .agg({"Country": "first",
-                  "Net Total": "sum",})
-            .reset_index()  # Ensure "Customer" remains a column
-        )       
-
-        # Process sales by SKU using the appropriate client processor
-        processed_df = processor_registry.call_processor_method(
-            'process_df_by_region',
-            self,
-            sales_by_region
+            df
+            .with_columns(
+                pl.col("State").replace(state_mapping)
+            )
+            .group_by("State")
+            .agg([
+                pl.col("Country").first(),
+                pl.col("Net Total").sum(),
+            ])
         )
-        
-        # If no processor is found or it doesn't have the method,
-        # use the original dataframe
-        if processed_df is None:
-            return sales_by_region
-            
-        return processed_df
+
+        processed_df = processor_registry.call_processor_method(
+            "process_df_by_region",
+            self,
+            sales_by_region,
+        )
+
+        return processed_df if processed_df is not None else sales_by_region
+
     
-    # def get_detailed_purchase_invoice_master_OLD( #using purchasing_purchaseorderinvoicetasklink
-    #     self, start_date: date, end_date: date
-    #     ):
-    #     """
-    #     Get detailed Purchase invoice master data.
-        
-    #     Args:
-    #         start_date: Start date for filtering
-    #         end_date: End date for filtering
-            
-    #     Returns:
-    #         DataFrame with detailed Purchase invoice data
-    #     """
-
-    #     purchasing_purchaseorderinvoicetasklink = self.get_table(
-    #         "purchasing_purchaseorderinvoicetasklink"
-    #     )
-
-    #     purchasing_invoicedetail = self.get_table("purchasing_invoicedetail")
-    #     task_df = self.get_task_df_by_posting_date(
-    #         "Purchase Invoice", start_date, end_date
-    #     )
-    #     core_taskrequirement = self.get_table("core_taskrequirement")
-    #     purchasing_invoicerequirement = self.get_table("purchasing_invoicerequirement")
-
-    #     purchase_invoice_task_df = (
-    #         task_df.loc[lambda x: x["task_category"] == "PUR"]
-    #         .loc[lambda x: x["task_type"] == "Invoice"]
-    #         .loc[lambda x: x["Site"] == self.site_name_str]
-    #         .merge(
-    #             purchasing_purchaseorderinvoicetasklink,
-    #             how="left",
-    #             left_on="task_id",
-    #             right_on="invoice_task_id",
-    #         )
-    #         .drop(
-    #             columns=[
-    #                 "invoice_task_id",
-    #                 "id",
-    #                 "task_type",
-    #                 "task_category",
-    #             ]
-    #         )
-    #         .drop_duplicates(subset=["task_id"])
-    #         .merge(
-    #             self.simplified_po_task_df,
-    #             how="left",
-    #             left_on="purchase_order_task_id",
-    #             right_on="task_id",
-    #         )
-    #         .drop(
-    #             columns=[
-    #                 "purchase_order_task_id",
-    #                 "task_id_y",
-    #             ]
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "task_id_x": "task_id",
-    #                 "task_ref_x": "Reference",
-    #                 "task_ref_y": "PO Reference",
-    #             }
-    #         )
-    #         .merge(
-    #             purchasing_invoicedetail,
-    #             how="left",
-    #             left_on="task_id",
-    #             right_on="task_id",
-    #         )
-    #         .drop(
-    #             columns=[
-    #                 "id",
-    #                 "lhdn_submission_id",
-    #                 "lhdn_document_uuid",
-    #                 "lhdn_document_long_id",
-    #                 "jomeinvoice_uuid",
-    #                 "jomeinvoice_failure_reason",
-    #                 "jomeinvoice_rejected_reason",
-    #                 "jomeinvoice_status",
-    #             ]
-    #         )
-    #         .assign(due_date=lambda x: x["due_date"].fillna(x["posting_date"]))
-    #         .rename(
-    #             columns={
-    #                 "task_remark": "Remark",
-    #                 "task_description": "Description",
-    #                 "posting_date": "Posting Date",
-    #                 "address_city": "City",
-    #                 "address_country": "Country",
-    #                 "address_line0": "Address Line 1",
-    #                 "address_line1": "Address Line 2",
-    #                 "address_line2": "Address Line 3",
-    #                 "address_postal_code": "Postal Code",
-    #                 "address_state": "State",
-    #                 "contact_person": "Contact Person",
-    #                 "due_date": "Due Date",
-    #                 "payment_term": "Payment Term Days",
-    #             }
-    #         )
-    #         .merge(
-    #             self.get_table("core_task"),
-    #             how="left",
-    #             left_on="purchase_order_task_id",
-    #             right_on="id",
-    #         )
-    #         .drop(
-    #             columns=[
-    #                 "purchase_order_task_id",
-    #                 "id",
-    #                 "type_id",
-    #                 "site_id",
-    #                 "remark",
-    #                 "description",
-    #                 "created_date",
-    #             ]
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "ref": "PO Task Ref",
-    #             }
-    #         )
-    #         .merge(
-    #             core_taskrequirement,
-    #             how="left",
-    #             left_on="task_id",
-    #             right_on="task_id",
-    #         )
-    #         .drop(columns=["location_id"])
-    #         .rename(
-    #             columns={
-    #                 "id": "requirement_id",
-    #                 "status": "Requirement Status",
-    #                 "quantity": "Quantity",
-    #             }
-    #         )
-    #         .merge(
-    #             self.simplified_core_item,
-    #             how="left",
-    #             left_on="item_id",
-    #             right_on="id"
-    #         )
-    #         .drop(columns=["item_id", "id", "Company"])
-    #         .merge(
-    #             purchasing_invoicerequirement,
-    #             how="left",
-    #             left_on="requirement_id",
-    #             right_on="requirement_id",
-    #         )
-    #         .drop(
-    #             columns=[
-    #                 "id",
-    #             ]
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "unit_price": "Gross Price (Unit)",
-    #                 "remark": "Requirement Description",
-    #             }
-    #         )
-    #         .assign(
-    #             subtotal=lambda line: (
-    #                 line["Quantity"] * line["Gross Price (Unit)"]
-    #             )
-    #         )
-    #         .rename(columns={"subtotal": "Subtotal"})
-    #         .merge(
-    #             self.simplified_core_salesservicetax,
-    #             how="left",
-    #             left_on="sst_id",
-    #             right_on="id",
-    #         )
-    #         .drop(columns=["sst_id", "id"])
-    #         .assign(
-    #             unit_tax=lambda line: line["Gross Price (Unit)"]
-    #             * line["Tax Rate"]
-    #             / 100,
-    #             total_tax=lambda line: line["unit_tax"] * line["Quantity"],
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "unit_tax": "Tax (Unit)",
-    #                 "total_tax": "Tax (Total)",
-    #             }
-    #         )
-    #         .assign(
-    #             net_unit_price=lambda line: round(
-    #                 line["Gross Price (Unit)"]
-    #                 + line["Tax (Unit)"],
-    #                 2,
-    #             )
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "net_unit_price": "Net Price (Unit)",
-    #             }
-    #         )
-    #         .assign(
-    #             net_total=lambda line: (
-    #                 line["Quantity"] * line["Net Price (Unit)"]
-    #             )
-    #         )
-    #         .rename(
-    #             columns={
-    #                 "net_total": "Net Total",
-    #             }
-    #         )
-    #         .assign(
-    #             exemption_certificate_id=lambda line: pd.to_numeric(
-    #                 line["exemption_certificate_id"], errors="coerce"
-    #             )
-    #         )
-    #         .merge(
-    #             self.simplified_core_exemptioncertificate,
-    #             how="left",
-    #             left_on="exemption_certificate_id",
-    #             right_on="id",
-    #         )
-    #         .drop(columns=["exemption_certificate_id", "id"])
-    #         .drop(columns=["requirement_id"])
-    #         .fillna("")
-    #     )
-        
-    #     return purchase_invoice_task_df

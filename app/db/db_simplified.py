@@ -4,7 +4,7 @@ Simplified database tables for easier data access.
 from dataclasses import dataclass
 
 from app.db.db_core import DBCore
-from app.processors.client_processor_registry import processor_registry
+from app.processor.client_processor_registry import processor_registry
 
 
 @dataclass
