@@ -90,7 +90,7 @@ class DBSales(DBTasks):
                 self.simplified_core_item,
                 left_on="item_id", right_on="id", how="left"
             )
-            .drop(["item_id", "id", "Company"])
+            .drop(["item_id","Company"])
             .join(
                 quotation_req,
                 on="requirement_id", how="left"
@@ -103,7 +103,7 @@ class DBSales(DBTasks):
                 self.simplified_core_salesservicetax,
                 left_on="sst_id", right_on="id", how="left"
             )
-            .drop(["sst_id", "id"])
+            .drop(["sst_id"])
             .with_columns([
                 round_half_up_expr(
                     (pl.col("unit_price") - pl.col("discount")) *

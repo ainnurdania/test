@@ -55,16 +55,16 @@ class CorroservProcessor(ClientProcessor):
                 left_on="invoice_task_id",
                 right_on="Task ID",
                 how="left",
+                suffix="_inv"
             )
             .drop(
-                ["invoice_task_id", "Postal Code", "PO Reference", "PO Task Ref"],
+                ["purchase_order_task_id_inv", "Postal Code", "PO Reference", "PO Task Ref"],
                 strict=False,
             )
-            .rename({
-                "Task ID": "invoice_task_id",
-                "Reference": "Invoice Reference",
-            })
-            .drop(["display_order"], strict=False)
+            # .rename({
+            #     # "Reference": "Invoice Reference",
+            # })
+            .drop(["display_order", "custom_data_right"], strict=False)
         )
 
         po_combined = (

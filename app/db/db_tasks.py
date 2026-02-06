@@ -24,8 +24,7 @@ class DBTasks(DBMasters):
         return (
             core_taskstatus
             .with_columns(
-                pl.col("timestamp")
-                .str.strptime(pl.Datetime, strict=False)
+                pl.col("timestamp").cast(pl.Datetime)
             )
             .filter(
                 (pl.col("timestamp").dt.date() >= start_date) &
@@ -91,10 +90,10 @@ class DBTasks(DBMasters):
                 right_on="id",
                 how="left"
             )
-            .drop(["site_id", "id"])
+            .drop(["site_id"])
             .filter(pl.col("Site") == self.site_name_str)
             .join(core_tasktype, left_on="type_id", right_on="id", how="left")
-            .drop(["type_id", "id", "category"])
+            .drop(["type_id", "category"])
             .rename({
                 "status": "Status",
                 "task_timestamp": "Task Timestamp",
@@ -152,13 +151,16 @@ class DBTasks(DBMasters):
         if rename_map:
             details_df = details_df.rename(rename_map)
 
+        # Normalize posting_date safely
+        if details_df.schema.get("posting_date") == pl.Utf8:
+            posting_date_expr = pl.col("posting_date").str.strptime(pl.Date, strict=False)
+        else:
+            posting_date_expr = pl.col("posting_date").cast(pl.Date)
+
         df = (
             core_task
             .join(details_df, left_on="id", right_on="task_id", how="inner")
-            .with_columns(
-                pl.col("posting_date")
-                .str.strptime(pl.Date, strict=False)
-            )
+            .with_columns(posting_date_expr.alias("posting_date"))
             .filter(
                 (pl.col("posting_date") >= start_date) &
                 (pl.col("posting_date") <= end_date)
@@ -178,10 +180,10 @@ class DBTasks(DBMasters):
                 right_on="id",
                 how="left"
             )
-            .drop(["site_id", "id"])
+            .drop(["site_id"])
             .filter(pl.col("Site") == self.site_name_str)
             .join(core_tasktype, left_on="type_id", right_on="id", how="left")
-            .drop(["type_id", "id"])
+            .drop(["type_id"])
             .rename({
                 "posting_date": "Posting Date",
                 "ref": "task_ref",
