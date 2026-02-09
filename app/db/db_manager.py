@@ -141,7 +141,8 @@ class DBTableManager(DBPurchasing):
 
             df = pl.read_database(
                 query=query,
-                connection=self._engine
+                connection=self._engine,
+                infer_schema_length=10_000
             )
 
             logger.debug(
@@ -167,7 +168,7 @@ class DBTableManager(DBPurchasing):
                 ),
                 exc_info=True
             )
-            return pl.DataFrame()
+            raise
 
     def close(self) -> None:
         if self._session is not None:

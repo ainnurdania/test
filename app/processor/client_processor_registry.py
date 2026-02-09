@@ -1,7 +1,7 @@
 from typing import List, Optional, Type, Any
 from app.processor.base import ClientProcessor
 from app.processor.corroserv_processor import CorroservProcessor
-# from app.processor.alleviate_processor import AlleviateProcessor
+from app.processor.alleviate_processor import AlleviateProcessor
 # from app.processor.baroque_processor import BaroqueProcessor
 
 
@@ -9,7 +9,7 @@ class ClientProcessorRegistry:
     def __init__(self):
         self.processor_classes: List[Type[ClientProcessor]] = [
             CorroservProcessor,
-            # AlleviateProcessor,
+            AlleviateProcessor,
             # BaroqueProcessor,
         ]
 
