@@ -200,3 +200,237 @@ class DBSales(DBTasks):
             ])
             .sort("Posting Date")
         )
+
+    def get_detailed_sales_order_master(
+        self,
+        start_date: date,
+        end_date: date,
+    ) -> pl.DataFrame:
+        """
+        Get detailed sales order master data (Polars).
+        """
+
+        # --- Load base tables ---
+        sales_salesorderdetail = self.get_table("sales_salesorderdetail")
+        task_df = self.get_task_df_by_posting_date(
+            "Sales Order", start_date, end_date
+        )
+        core_taskrequirement = self.get_table("core_taskrequirement")
+        sales_salesorderrequirement = self.get_table("sales_salesorderrequirement")
+        core_tasktransaction = self.get_table("core_tasktransaction")
+
+        # --- Filter task data ---
+        task_df = (
+            task_df
+            .filter(pl.col("task_type") == "Sales Order")
+            .filter(pl.col("Site") == self.site_name_str)
+        )
+
+        # --- Merge task + order detail ---
+        sales_order_df = (
+            task_df
+            .join(
+                sales_salesorderdetail,
+                on="task_id",
+                how="left",
+                suffix="_order",
+            )
+            .drop(
+                [
+                    "id",
+                    "task_type",
+                    "task_category",
+                    "job_type",
+                    "project_type",
+                    "quotation_task_id",
+                    "purchase_order_pdf_document_id",
+                    "posting_date",
+                ],
+                strict=False,
+            )
+            .rename(
+                {
+                    "status": "Task Status",
+                    "task_timestamp": "Datetime",
+                    "task_ref": "Reference",
+                    "task_remark": "Remark",
+                    "task_description": "Description",
+                    "address_city": "City",
+                    "address_country": "Country",
+                    "address_line0": "Address Line 1",
+                    "address_line1": "Address Line 2",
+                    "address_line2": "Address Line 3",
+                    "address_postal_code": "Post Code",
+                    "address_state": "State",
+                    "contact_person": "Contact Person",
+                    "purchase_order_ref": "PO Ref",
+                },
+                strict=False,
+            )
+        )
+
+        # --- Merge customer ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                self.simplified_sales_customer,
+                left_on="customer_id",
+                right_on="id",
+                how="left",
+            )
+            .drop(["customer_id", "id"], strict=False)
+        )
+
+        # --- Merge salesperson ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                self.simplified_sales_salesperson,
+                left_on="salesperson_id",
+                right_on="id",
+                how="left",
+            )
+            .drop(["salesperson_id", "id"], strict=False)
+        )
+
+        # --- Merge task requirements ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                core_taskrequirement,
+                on="task_id",
+                how="left",
+                suffix="_req",
+            )
+            .filter(pl.col("status") != "CNC")
+            .drop(["location_id"], strict=False)
+            .rename(
+                {
+                    "id": "requirement_id",
+                    "status": "Requirement Status",
+                    "quantity": "Expected Quantity",
+                }
+            )
+        )
+
+        # --- Merge item ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                self.simplified_core_item,
+                left_on="item_id",
+                right_on="id",
+                how="left",
+                suffix="_item",
+            )
+            .drop(["item_id", "id", "Company"], strict=False)
+        )
+
+        # --- Merge order requirement ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                sales_salesorderrequirement,
+                on="requirement_id",
+                how="left",
+                suffix="_order_req",
+            )
+            .drop(["id"], strict=False)
+        )
+
+        # --- Merge tax ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                self.simplified_core_salesservicetax,
+                left_on="sst_id",
+                right_on="id",
+                how="left",
+                suffix="_tax",
+            )
+            .drop(["sst_id", "id"], strict=False)
+        )
+
+        # --- Price & margin calculations ---
+        sales_order_df = sales_order_df.with_columns(
+            [
+                (pl.col("unit_price") * (1 + pl.col("Tax Rate") / 100))
+                .round(2)
+                .alias("Net Price (Unit)"),
+
+                (pl.col("Expected Quantity") * pl.col("unit_price"))
+                .alias("Subtotal"),
+
+                pl.col("unit_cost").fill_null(0).alias("Unit Cost"),
+            ]
+        ).with_columns(
+            [   (pl.col("Expected Quantity") * pl.col("Net Price (Unit)"))
+                .alias("Net Total"),
+                
+                (pl.col("Expected Quantity") * pl.col("Unit Cost"))
+                .alias("Total Cost"),
+
+                (pl.col("unit_price") - pl.col("Unit Cost"))
+                .alias("Unit Margin"),
+
+                ((pl.col("unit_price") - pl.col("Unit Cost")) * pl.col("Expected Quantity"))
+                .alias("Total Margin"),
+            ]
+        ).rename(
+            {
+                "unit_price": "Gross Price (Unit)",
+                "remark": "Requirement Description",
+            }
+        )
+
+        # --- Merge exemption certificate ---
+        sales_order_df = (
+            sales_order_df
+            .join(
+                self.simplified_core_exemptioncertificate,
+                left_on="exemption_certificate_id",
+                right_on="id",
+                how="left",
+                suffix="_cert",
+            )
+            .drop(["exemption_certificate_id", "id"], strict=False)
+            .fill_null("")
+        )
+
+        # --- Shipped quantity aggregation ---
+        shipped_qty_df = (
+            core_tasktransaction
+            .group_by("requirement_id")
+            .agg(pl.col("quantity").abs().sum().alias("Shipped_Quantity"))
+        )
+
+        sales_order_df = (
+            sales_order_df
+            .join(
+                shipped_qty_df,
+                on="requirement_id",
+                how="left",
+            )
+            .with_columns(
+                [
+                    pl.col("Shipped_Quantity").fill_null(0),
+                    (
+                        pl.col("Expected Quantity")
+                        - pl.col("Shipped_Quantity").abs()
+                    ).alias("Remaining_Quantity"),
+                ]
+            )
+        )
+
+        # --- Optional SKU processor ---
+        processed_df = processor_registry.call_processor_method(
+            "process_df_by_sku",
+            self,
+            sales_order_df,
+        )
+
+        if processed_df is not None:
+            sales_order_df = processed_df
+
+        return sales_order_df
+

@@ -77,6 +77,13 @@ class CorroservProcessor(ClientProcessor):
             )
             .drop(["purchase_order_task_id"], strict=False)
         )
+        po_combined = po_combined.select(
+            [
+                col
+                for col in po_combined.columns
+                if po_combined.select(pl.col(col).null_count()).item() < po_combined.height
+            ]
+        )
 
         return po_combined
 
@@ -175,10 +182,18 @@ class CorroservProcessor(ClientProcessor):
                 strict=False,
             )
         )
+        sales = sales.select(
+            [
+                col
+                for col in sales.columns
+                if sales.select(pl.col(col).null_count()).item() < sales.height
+            ]
+        )
 
         return sales
     
-    def get_corroserv_conversion(self, start_date: date, end_date: date) -> pl.DataFrame:
+    def get_corroserv_conversion(self) -> pl.DataFrame:
+        # --- Base tasks ---
         c1 = (
             self.db_table_manager
             .get_table("core_task")
@@ -195,51 +210,91 @@ class CorroservProcessor(ClientProcessor):
                 how="left",
             )
             .filter(pl.col("status") == "CTD")
-            .drop("task_id")
+            .drop("task_id", strict=False)
         )
 
-        task_details = pl.concat([
-            self.db_table_manager
-                .get_table("core_outboundtaskdetail")
-                .with_columns(pl.lit("Outbound").alias("source")),
-            self.db_table_manager
-                .get_table("core_inboundtaskdetail")
-                .with_columns(pl.lit("Inbound").alias("source")),
-        ])
-
-        c1 = c1.join(task_details, left_on="id", right_on="task_id", how="left")
-
-        # (joins continue the same way — omitted for brevity)
-        # ---
-        # UNIT CONVERSION (CORE LOGIC)
-        # ---
-
-        c1 = c1.with_columns(
-            pl.when(pl.col("item_type") == "Product")
-            .then(
-                pl.when(pl.col("uom") == "Liter")
-                .then(pl.col("quantity_transaction") * pl.col("size"))
-                .otherwise(
-                    pl.col("quantity_transaction")
-                    * pl.col("size")
-                    * pl.col("value")
-                )
+        # --- Normaliser for concat ---
+        def normalize_for_concat(df: pl.DataFrame) -> pl.DataFrame:
+            return df.select(
+                [
+                    pl.col(c).cast(pl.Utf8, strict=False).alias(c)
+                    for c in df.columns
+                ]
             )
-            .when(pl.col("item_type") == "Fiber")
-            .then(pl.col("quantity_transaction") * pl.col("size"))
-            .when(pl.col("item_type") == "Consumable")
-            .then(pl.col("quantity_transaction") * pl.col("size"))
-            .otherwise(0)
-            .abs()
-            .round(2)
-            .alias("Exact Amount")
+
+        outbound = (
+            normalize_for_concat(
+                self.db_table_manager.get_table("core_outboundtaskdetail")
+            )
+            .with_columns(pl.lit("Outbound").alias("source"))
         )
 
-        c1 = c1.with_columns(
-            pl.when(pl.col("value").is_not_null() & (pl.col("value") != 1))
-            .then(pl.lit("Liter"))
-            .otherwise(pl.col("uom"))
-            .alias("Unit After Conversion")
+        inbound = (
+            normalize_for_concat(
+                self.db_table_manager.get_table("core_inboundtaskdetail")
+            )
+            .with_columns(pl.lit("Inbound").alias("source"))
         )
+
+        # --- Union (ANY schema allowed) ---
+        task_details = pl.concat(
+            [outbound, inbound],
+            how="diagonal",
+        )
+
+        # --- Fix join key type ---
+        if "task_id" in task_details.columns:
+            task_details = task_details.with_columns(
+                pl.col("task_id").cast(pl.Int64, strict=False)
+            )
+
+        c1 = c1.join(
+            task_details,
+            left_on="id",
+            right_on="task_id",
+            how="left",
+        )
+
+        # --- UNIT CONVERSION (NULL-SAFE) ---
+        required_cols = {
+            "item_type",
+            "uom",
+            "quantity_transaction",
+            "size",
+            "value",
+        }
+
+        if required_cols.issubset(set(c1.columns)):
+            qty = pl.col("quantity_transaction").fill_null(0)
+            size = pl.col("size").fill_null(0)
+            value = pl.col("value").fill_null(1)
+
+            c1 = c1.with_columns(
+                pl.when(pl.col("item_type") == "Product")
+                .then(
+                    pl.when(pl.col("uom") == "Liter")
+                    .then(qty * size)
+                    .otherwise(qty * size * value)
+                )
+                .when(pl.col("item_type").is_in(["Fiber", "Consumable"]))
+                .then(qty * size)
+                .otherwise(0)
+                .abs()
+                .round(2)
+                .alias("Exact Amount")
+            )
+
+            c1 = c1.with_columns(
+                pl.when(value.is_not_null() & (value != 1))
+                .then(pl.lit("Liter"))
+                .otherwise(pl.col("uom"))
+                .alias("Unit After Conversion")
+            )
+        else:
+            c1 = c1.with_columns(
+                pl.lit(0).alias("Exact Amount"),
+                pl.lit(None).alias("Unit After Conversion"),
+            )
+
 
         return c1

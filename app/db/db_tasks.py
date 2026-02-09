@@ -83,7 +83,7 @@ class DBTasks(DBMasters):
         return (
             latest_task_status_df
             .join(core_task, left_on="task_id", right_on="id", how="left")
-            .drop(["id", "created_date"])
+            .drop(["id", "created_date"], strict=False)
             .join(
                 self.simplified_core_site,
                 left_on="site_id",
@@ -222,12 +222,22 @@ class DBTasks(DBMasters):
             .rename({"name": "Item Name", "sku": "SKU"})
             .join(core_uom, left_on="uom_id", right_on="id", how="left")
             .rename({"uom": "LHDN UOM", "uom_obm": "UOM"})
-            .join(core_itemtype, left_on="type_id", right_on="id", how="left")
+            .join(core_itemtype, left_on="type_id", right_on="id", how="left", suffix="_item")
             .rename({"name": "Item Type"})
-            .join(core_tasktransaction, on="requirement_id", how="left")
+            .join(
+                    core_tasktransaction.drop(["status"], strict=False),
+                    on="requirement_id",
+                    how="left",
+                )
             .rename({"quantity": "Quantity"})
-            .join(core_location, left_on="location_id", right_on="id", how="left")
-            .rename({"name": "Location"})
+            .join(
+                core_location.select(["id", "name"]),
+                left_on="location_id",
+                right_on="id",
+                how="left",
+            )
+            .rename({"name": "Location"}, strict=False)
+            .drop(["id"], strict=False)
             .fill_null("")
         )
 
@@ -282,7 +292,11 @@ class DBTasks(DBMasters):
             .join(core_item, left_on="item_id", right_on="id", how="left")
             .join(core_uom, left_on="uom_id", right_on="id", how="left")
             .join(core_itemtype, left_on="type_id", right_on="id", how="left")
-            .join(core_tasktransaction, on="requirement_id", how="left")
+            .join(
+                    core_tasktransaction.drop(["status"], strict=False),
+                    on="requirement_id",
+                    how="left",
+                )
             .join(core_location, left_on="location_id", right_on="id", how="left")
             .rename({
                 "quantity": "transaction_quantity",
