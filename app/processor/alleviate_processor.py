@@ -932,55 +932,11 @@ class AlleviateProcessor(ClientProcessor):
 
         return invoice_item 
 
-    def _total_only_item(self, df: pd.DataFrame) -> pd.DataFrame:
-
-        required_cols = [
-            "Official Receipt Amount (RM)",
-            "Single Visit Receipt (RM)",
-            "Credit Tier Receipt (RM)",
-            "Acknowledgement of Service Amount",
-            "Free Credit Usage",
-            "Paid Credit Usage",
-        ]
-        # Ensure required columns exist
-        for col in required_cols:
-            if col not in df.columns:
-                df[col] = pd.Series(dtype="float")
-
-        # Coerce to numeric for reliable sums
-        free_use = pd.to_numeric(df["Free Credit Usage"], errors="coerce")
-        paid_use = pd.to_numeric(df["Paid Credit Usage"], errors="coerce")
-        official_receipt = pd.to_numeric(df["Official Receipt Amount (RM)"], errors="coerce")
-        single_visit =pd.to_numeric(df["Single Visit Receipt (RM)"], errors="coerce")
-        credit_tier =pd.to_numeric(df["Credit Tier Receipt (RM)"], errors="coerce")
-        acknowledgement_receipt = pd.to_numeric(df["Acknowledgement of Service Amount"], errors="coerce")
-        # collection = pd.to_numeric(df["Collection in RM"], errors="coerce")
-
-        total_free = free_use.sum(min_count=1)
-        total_paid = paid_use.sum(min_count=1)
-        total_official = official_receipt.sum(min_count=1)
-        total_single = single_visit.sum(min_count=1)
-        total_credit_tier = credit_tier.sum(min_count=1)
-        total_acknowledgement = acknowledgement_receipt.sum(min_count=1)
-        # total_collection = collection.sum(min_count=1)
-
-
-        total_row = pd.DataFrame([{
-            **{col: "" for col in df.columns
-            if col not in required_cols},
-            "Payment Method": "TOTAL",
-            "Free Credit Usage": "" if pd.isna(total_free) else total_free,
-            "Paid Credit Usage": "" if pd.isna(total_paid) else total_paid,
-            "Official Receipt Amount (RM)": "" if pd.isna(total_official) else total_official,
-            "Single Visit Receipt (RM)": "" if pd.isna(total_single) else total_single,
-            "Credit Tier Receipt (RM)": "" if pd.isna(total_credit_tier) else total_credit_tier,
-            "Acknowledgement of Service Amount": "" if pd.isna(total_acknowledgement) else total_acknowledgement,
-            # "Collection in RM": "" if pd.isna(total_collection) else total_collection,
-        }])
-
-        total_row = total_row.reindex(columns=df.columns)
-
-        return pd.concat([df, total_row], ignore_index=True)
+    def _total_only_item(self) -> pl.DataFrame:
+        """
+        refer artalytics
+        """
+        return
     
     def get_all_invoices(self, start_date, end_date):
         df = self.get_all_invoices_by_item(start_date, end_date)
