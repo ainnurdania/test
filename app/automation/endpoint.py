@@ -7,9 +7,7 @@ from app.processor.alleviate_processor import AlleviateProcessor
 
 target_engine = create_engine("postgresql+psycopg2://postgres:jh1jdXWh4ou6EburOoyFa6mhlg9uPEHVtGtjmQcQRVEpV3qUgzpqMVoBXmhvVsMs@54.251.131.232:5432/myttem-analytics-db")
 
-# --------------------------------------------------
 # Generic loader
-# --------------------------------------------------
 def load(df, table, engine):
     if df.is_empty():
         print(f"[SKIP] {table} empty")
@@ -26,9 +24,7 @@ def load(df, table, engine):
     print(f"[OK] Loaded {df.height} rows → {table}")
 
 
-# --------------------------------------------------
 # ETL runners per processor
-# --------------------------------------------------
 def run_alleviate(db):
     p = AlleviateProcessor(db_table_manager=db)
 
@@ -39,11 +35,8 @@ def run_alleviate(db):
     )
 
 
-# --------------------------------------------------
-# SINGLE ENTRYPOINT
-# --------------------------------------------------
+# ENTRYPOINT
 def main():
-    # One DB manager per company (or reuse if same DB)
     alleviate_db = DBTableManager(company_name="Alleviate")
 
     run_alleviate(alleviate_db)
